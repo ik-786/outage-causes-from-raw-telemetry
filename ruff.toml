@@ -1,0 +1,8 @@
+line-length = 128
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "E731", "B023", "B905", "E402"]
+
+[format]
+exclude = ["simulation/domains.py", "simulation/outages.py"]  # tables, set by hand

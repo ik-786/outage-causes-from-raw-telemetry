@@ -1,0 +1,19 @@
+version = "1.0"
+
+[metadata]
+author_name = "Imran Khan"
+difficulty = "hard"
+category = "site-reliability-engineering"
+tags = ["root-cause-analysis", "observability", "distributed-systems", "queueing-theory", "change-point-detection", "microservices", "python"]
+
+[verifier]
+timeout_sec = 1800.0
+
+[agent]
+timeout_sec = 14400.0
+
+[environment]
+build_timeout_sec = 600.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240
