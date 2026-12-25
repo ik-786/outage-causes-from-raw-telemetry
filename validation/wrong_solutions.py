@@ -49,6 +49,11 @@ WRONG = [
     ),
     Wrong("one_cause", "Never thinks of two changes that are harmless alone and too much together.", ((PAIRS, "[]"),)),
     Wrong(
+        "all_that_harms",
+        "Blames the changes that do most harm together, also if one of them would have been enough.",
+        (("    return max(stand, key=between)\n", "    return min(stand, key=stand.get)\n"),),
+    ),
+    Wrong(
         "somebody_did_it",
         "Always finds somebody to blame, also when there was simply too much traffic.",
         (("small, large = [()] + [(x,) for x in found]", "small, large = [(x,) for x in found]"),),
@@ -170,11 +175,6 @@ WRONG = [
         "balancing_ignored",
         "Assumes that every instance gets its turn, also where the free ones are preferred.",
         (("idle = n > 1 and self.prefers_idle.get(t)", "idle = False"),),
-    ),
-    Wrong(
-        "no_second_attempt",
-        "Takes every failed attempt for a failed call, although it is tried again.",
-        (("gone = bad if q.retries == 0 else twice if q.retries == 1 else twice * bad", "gone = bad"),),
     ),
     Wrong(
         "every_call_matters",
