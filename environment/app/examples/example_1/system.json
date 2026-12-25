@@ -1,0 +1,146 @@
+{
+ "hosts": {
+  "node-1": {"cores": 4, "zone": "a"},
+  "node-2": {"cores": 4, "zone": "b"},
+  "node-3": {"cores": 4, "zone": "c"},
+  "node-4": {"cores": 4, "zone": "a"},
+  "node-5": {"cores": 4, "zone": "b"},
+  "node-6": {"cores": 4, "zone": "c"},
+  "node-7": {"cores": 4, "zone": "a"},
+  "db-1": {"cores": 4, "zone": "b"},
+  "db-2": {"cores": 4, "zone": "c"},
+  "mem-3": {"cores": 2, "zone": "a"},
+  "mem-4": {"cores": 2, "zone": "a"}
+ },
+ "services": {
+  "gateway": {
+   "instances": {"gateway-1": "node-1", "gateway-2": "node-3"},
+   "workers": 4000,
+   "balancing": "in turn",
+   "operations": {
+    "feed": [{"call": "app-api.feed", "timeout_s": 5, "retries": 0}],
+    "menu": [{"call": "app-api.menu", "timeout_s": 4, "retries": 0}],
+    "order": [{"call": "ordering.submit", "timeout_s": 10, "retries": 0}],
+    "track": [{"call": "couriers.track", "timeout_s": 2, "retries": 0}],
+    "kitchen": [{"call": "kitchens.poll", "timeout_s": 3, "retries": 0}]
+   }
+  },
+  "app-api": {
+   "instances": {"app-api-1": "node-2", "app-api-2": "node-4", "app-api-3": "node-6", "app-api-4": "node-7"},
+   "workers": 20,
+   "balancing": "in turn",
+   "connections": {"restaurants": 8, "ratings": 8, "promotions": 5, "menus": 4},
+   "operations": {
+    "feed": [
+     {"call": "restaurants.near", "timeout_s": 2, "retries": 1},
+     {"call": "ratings.many", "timeout_s": 0.6, "retries": 0, "optional": true},
+     {"call": "promotions.active", "timeout_s": 1, "retries": 1}
+    ],
+    "menu": [{"call": "menus.read", "timeout_s": 2, "retries": 1}, {"call": "promotions.active", "timeout_s": 1, "retries": 1}]
+   }
+  },
+  "restaurants": {
+   "instances": {"restaurants-1": "node-1", "restaurants-2": "node-3", "restaurants-3": "node-5", "restaurants-4": "node-6"},
+   "workers": 8,
+   "balancing": "in turn",
+   "connections": {"places-cache": 3, "places-db": 3},
+   "garbage_collection": {"heap_mb": 1200, "allocated_mb_per_request": 6, "pause_ms": 15, "pause_ms_per_live_gb": 120, "threads": 2},
+   "operations": {
+    "near": [{"call": "places-db.select place", "unless_in_cache": "places-cache/places", "timeout_s": 1.5, "retries": 0}],
+    "read": [{"call": "places-db.select place", "unless_in_cache": "places-cache/places", "timeout_s": 1.5, "retries": 0}]
+   }
+  },
+  "menus": {
+   "instances": {"menus-1": "node-2", "menus-2": "node-4", "menus-3": "node-7"},
+   "workers": 6,
+   "balancing": "fewest open",
+   "connections": {"menu-cache": 3, "places-db": 3},
+   "operations": {"read": [{"call": "places-db.select menu", "unless_in_cache": "menu-cache/menus", "timeout_s": 2, "retries": 1}]}
+  },
+  "ratings": {
+   "instances": {"ratings-1": "node-4", "ratings-2": "node-3", "ratings-3": "node-5"},
+   "workers": 10,
+   "balancing": "in turn",
+   "connections": {"places-db": 4},
+   "operations": {"many": [{"call": "places-db.select ratings", "timeout_s": 1.5, "retries": 0}]}
+  },
+  "promotions": {
+   "instances": {"promotions-1": "node-2", "promotions-2": "node-4", "promotions-3": "node-7"},
+   "workers": 6,
+   "balancing": "in turn",
+   "connections": {"menu-cache": 3, "orders-db": 3},
+   "operations": {"active": [{"call": "orders-db.select promos", "unless_in_cache": "menu-cache/promos", "timeout_s": 1, "retries": 0}]}
+  },
+  "ordering": {
+   "instances": {"ordering-1": "node-2", "ordering-2": "node-4", "ordering-3": "node-6", "ordering-4": "node-7"},
+   "workers": 10,
+   "balancing": "fewest open",
+   "connections": {"restaurants": 3, "promotions": 3, "wallet": 8, "orders-db": 3, "couriers": 3},
+   "operations": {
+    "submit": [
+     {"call": "restaurants.read", "timeout_s": 1.5, "retries": 1},
+     {"call": "promotions.active", "timeout_s": 1, "retries": 1},
+     {"call": "wallet.charge", "timeout_s": 6, "retries": 0},
+     {"begin": "orders-db"},
+     {"call": "orders-db.insert order", "timeout_s": 2, "retries": 0},
+     {"call": "orders-db.insert dish", "timeout_s": 2, "retries": 0},
+     {"commit": "orders-db"},
+     {"call": "couriers.assign", "timeout_s": 4, "retries": 0}
+    ]
+   }
+  },
+  "wallet": {
+   "instances": {"wallet-1": "node-2", "wallet-2": "node-4", "wallet-3": "node-6"},
+   "workers": 10,
+   "balancing": "in turn",
+   "connections": {"bank-gateway": 8, "orders-db": 3},
+   "operations": {"charge": [{"call": "bank-gateway.pay", "timeout_s": 5, "retries": 0}, {"call": "orders-db.insert payment", "timeout_s": 2, "retries": 0}]}
+  },
+  "couriers": {
+   "instances": {"couriers-1": "node-1", "couriers-2": "node-3", "couriers-3": "node-6"},
+   "workers": 8,
+   "balancing": "in turn",
+   "connections": {"orders-db": 4},
+   "operations": {
+    "track": [{"call": "orders-db.select position", "timeout_s": 1, "retries": 0}],
+    "assign": [{"call": "orders-db.update courier", "timeout_s": 3, "retries": 0}]
+   }
+  },
+  "kitchens": {
+   "instances": {"kitchens-1": "node-5", "kitchens-2": "node-2"},
+   "workers": 8,
+   "balancing": "fewest open",
+   "connections": {"orders-db": 4},
+   "operations": {"poll": [{"call": "orders-db.select open", "timeout_s": 2, "retries": 1}]}
+  }
+ },
+ "databases": {
+  "places-db": {"host": "db-1", "disk_channels": 2, "statements": {"select place": {}, "select menu": {}, "select ratings": {}}, "hot_rows": {}},
+  "orders-db": {
+   "host": "db-2",
+   "disk_channels": 4,
+   "statements": {
+    "insert order": {},
+    "insert dish": {},
+    "insert payment": {},
+    "select position": {},
+    "update courier": {"locks_row_of": "couriers", "hot_share": 0.05},
+    "select open": {},
+    "select promos": {}
+   },
+   "hot_rows": {"couriers": 7}
+  }
+ },
+ "caches": {
+  "places-cache": {"host": "mem-3", "capacity": 9000, "ttl_s": {"places": 1200.0}},
+  "menu-cache": {"host": "mem-4", "capacity": 7000, "ttl_s": {"menus": 900.0, "promos": 60.0}}
+ },
+ "partners": {"bank-gateway": {"operations": ["pay"]}},
+ "endpoints": {
+  "GET /feed": {"operation": "gateway.feed", "objective_ms": 500},
+  "GET /menu": {"operation": "gateway.menu", "objective_ms": 200},
+  "POST /order": {"operation": "gateway.order", "objective_ms": 1200},
+  "GET /track": {"operation": "gateway.track", "objective_ms": 100},
+  "GET /kitchen": {"operation": "gateway.kitchen", "objective_ms": 100}
+ }
+}
