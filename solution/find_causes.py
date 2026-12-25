@@ -1058,7 +1058,8 @@ class Processors:
         self.hosts = sorted({c.host_of[i] for s in services for i in c.instances[s]})
         self.row = {i: self.hosts.index(c.host_of[i]) for s in services for i in c.instances[s]}
         # requests per ms, times their CPU ms: that is cores. [instance, cell]
-        rate = {o: m.requests[o] / (CELL * 1000) for o in self.ops}
+        self.served = self._served(services)
+        rate = {o: self.served[o] / (CELL * 1000) for o in self.ops}
         collectors = self._on_hosts(
             {
                 s: np.array(
@@ -1122,6 +1123,19 @@ class Processors:
                     if (q.what, q.where) == ("slower_code", r.where) and q.until == np.inf:
                         q.until = r.since
 
+    def _served(self, services: dict) -> dict[tuple, np.ndarray]:
+        """The requests that cost CPU time: not those that fail at once, by the fault of the service itself."""
+        c, m, out = self.case, self.m, {}
+        for s, v in services.items():
+            targets = {q["call"].split(".")[0] for calls in v["operations"].values() for q in calls if "call" in q}
+            failed = sum(m.failed[s, op] for op in m.ops_of[s])
+            others = np.array(
+                [sum(c.targets[i].count("calls", t, k) for t in targets for k in ("failed", "timeout")) for i in c.instances[s]]
+            ).reshape(-1, 1 if not targets else c.n)
+            own = np.clip(failed - others, 0, None) / np.maximum(failed, 1)
+            out |= {(s, op): m.requests[s, op] - m.failed[s, op] * own for op in m.ops_of[s]}
+        return out
+
     def _on_hosts(self, x: dict[str, np.ndarray]) -> np.ndarray:
         """service -> [instance, cell]; the sum over the instances of every host: [host, cell]"""
         out = np.zeros((len(self.hosts), self.case.n))
@@ -1160,7 +1174,7 @@ class Processors:
                 ms = sum(np.nansum(np.where(use, m.ms[s, op], 0)) for op in m.ops_of[s])
                 out.append(
                     (
-                        np.array([np.nansum(np.where(use, m.requests[o], 0)) if o[0] == s else 0.0 for o in self.ops]),
+                        np.array([np.nansum(np.where(use, self.served[o], 0)) if o[0] == s else 0.0 for o in self.ops]),
                         total,
                         np.hypot(0.04 * total, 0.01 * ms / np.sqrt(use.sum())),
                     )
@@ -1200,19 +1214,27 @@ class Processors:
                 continue
             offset = left[h][before].mean() if before.sum() >= 3 else 0.0
             p = usual[h][after].sum()
+            more = (left[h][after] - offset).sum() / p
+            cores = c.inventory["hosts"][self.hosts[h]]["cores"]
+            if (
+                more < known[0] - 1
+                and known[1] < max(0.5, 0.3 * known[0])
+                and np.nanmean(self.used[self.hosts[h]][after]) > 0.93 * cores
+            ):
+                continue  # nobody can compute more on a host that is full: that says nothing
             votes.append(
                 (
-                    (left[h][after] - offset).sum() / p,
+                    more,
                     np.sqrt((error[h][after] ** 2).sum() * (1 + after.sum() / max(before.sum(), 3))) / p,
                     p,
                 )
             )
         ratio, doubt = known[0] - 1, known[1]
         if not votes:
-            return ratio if doubt < 0.3 and abs(ratio) > 3 * doubt else 0.0
+            return ratio if doubt < 0.3 * max(1.0, known[0]) and abs(ratio) > 2.4 * doubt else 0.0
         m, e, p = np.array(votes).T
         middle = m[np.argsort(m)][np.searchsorted(np.cumsum(p[np.argsort(m)]), p.sum() / 2)]
-        if doubt > 0.5:
+        if doubt > max(0.5, 0.3 * known[0]):
             x, spread = middle, e.min()
         else:
             agree = abs(m - ratio) <= 3 * np.sqrt(e**2 + doubt**2) + 0.1
@@ -1264,6 +1286,48 @@ class Processors:
             (np.array([c.targets[i].count("calls", t, "ms") for i in c.instances[s]]) for t in targets), 0.0
         )
 
+    def _longer_on_a_full_host(self, r: Release) -> tuple[float, float]:
+        """The same if something else fills the host all the time: then the request has to share the cores with it, before the
+        release and after it, and the more it computes the longer."""
+        c, m, found = self.case, self.m, []
+        for k, at in r.reached.items():
+            i, cell = c.instances[r.service][k], np.arange(c.n)
+            h, begun = c.host_of[i], int(at // CELL)
+            cores, threads = c.inventory["hosts"][h]["cores"], self.threads[h]
+            full = np.nan_to_num(self.used[h]) > 0.93 * cores
+            early, late = full & (cell >= begun - 20) & (cell < begun), full & (r.after[k] > 0) & (cell <= begun + 20)
+            if early.sum() < 8 or late.sum() < 3 or abs(threads[early].mean() - threads[late].mean()) > 0.5:
+                continue
+            need = {  # cores
+                j: sum(np.nan_to_num(self.served[s, op][q]) * m.cpu_ms[s][op] for op in m.ops_of[s]) / (CELL * 1000)
+                for s in c.inventory["services"]
+                for q, j in enumerate(c.instances[s])
+                if c.host_of[j] == h
+            }
+            takes = []  # so many times its CPU time
+            for when in (early, late):
+                sums = np.zeros(3)
+                for op in m.ops_of[r.service]:
+                    inst, at_cell, alone = self.traced[r.service, op]
+                    use = (inst == k) & when[at_cell]
+                    sums += alone[use].sum(), m.cpu_ms[r.service][op] * use.sum(), use.sum()
+                takes.append(sums)
+            if min(takes[0][2], takes[1][2]) < 8:
+                continue
+            jobs = np.arange(1, 61)
+            speed = jobs * np.minimum(1.0, cores / (jobs + threads[late].mean()))
+            others = sum(v[late].mean() for j, v in need.items() if j != i)
+            stretch = lambda x: float(  # noqa: E731, B023
+                slowdown(np.array([min(others + need[i][late].mean() * x, 0.98 * cores)]), speed[None], np.array([60.0]))[0]
+            )
+            want = takes[1][0] / takes[1][1] / (takes[0][0] / takes[0][1]) * stretch(1.0)
+            low, high = 0.2, 20.0
+            for _ in range(30):
+                x = np.sqrt(low * high)
+                low, high = (low, x) if x * stretch(x) > want else (x, high)
+            found.append((x, 0.1 + 0.9 / np.sqrt(takes[1][2])))
+        return (float(found[0][0]), float(found[0][1] * max(1.0, found[0][0]))) if len(found) == 1 else (1.0, 10.0)
+
     def _longer_alone(self, r: Release, slow: dict) -> tuple[float, float]:
         """How much longer is a request busy with itself since this release, over what it was before any release? (ratio,
         error)"""
@@ -1275,7 +1339,7 @@ class Processors:
         )  # else: who knows
         before, after = calm & (c.edges[None, 1:] <= self.first[s][:, None]), calm & r.after
         if not before.any() or not after.any():
-            return 1.0, 10.0
+            return self._longer_on_a_full_host(r)
         if s not in self.counted:
             sums, count = np.zeros((2, 2)), 0
             for op in self.m.ops_of[s]:
@@ -1390,19 +1454,16 @@ def network(m: Measured):
         x = [np.nanmedian(p[2]) for p in parts if relation(p[0], p[1]) == r and np.isfinite(p[2]).any()]
         usual[r] = float(np.median(x)) if x else {"same host": 0.05, "same zone": 0.35, "other zone": 1.3}[r]
     m.trip = {r: max(v, 0.0) for r, v in usual.items()}
-    parts = [
-        (
-            a,
-            b,
-            x - np.nanmedian(x[: max(8, m.alarm_cell // 2)])
-            if np.isfinite(x[: max(8, m.alarm_cell // 2)]).any()
-            else x - usual[relation(a, b)],
-            w,
-            n,
-        )
-        for a, b, x, w, n in parts
-        if a != b
-    ]
+
+    half = max(8, m.alarm_cell // 2)
+
+    def before(a, b, x):  # the excess of this connection before anything changed, which can be early in the hour
+        long, short = (y[np.isfinite(y)] for y in (x[:half], x[:16]))
+        if not len(long):
+            return usual[relation(a, b)]
+        return float(min(np.median(long), np.median(short) if len(short) >= 8 else np.inf))
+
+    parts = [(a, b, x - before(a, b, x), w, n) for a, b, x, w, n in parts if a != b]
     places = {h: [p for p in parts if h in p[:2]] for h in inv["hosts"]}
     zones = sorted(set(zone.values()))
     for i, a in enumerate(zones):
@@ -1475,6 +1536,7 @@ def network(m: Measured):
 
 NEVER = 12.0  # s; longer than anybody waits
 PATIENCE = 5.0  # s, for a connection
+PAUSE = 0.05  # s, before the next attempt
 
 
 def erlang_c(a: np.ndarray, k: np.ndarray) -> np.ndarray:
@@ -1916,7 +1978,7 @@ class Model:
             n, t = p.made[:, q.number, None], self.ops[q.target][0]
             tries, share, one, two, bad, gone = self._attempts(q, t, i, p, z, stand, z.rate[:, self.seats[k]] * n)
             each, each_var = (
-                tries * one + (tries - 1) * 0.05,
+                tries * one + (tries - 1) * PAUSE,
                 tries * np.maximum(two - one**2, 0) + (q.retries > 0) * bad * (1 - bad) * one**2,
             )
             if not q.inside:
@@ -1976,8 +2038,14 @@ class Model:
             much, speed = much / (1 + much), 1 / np.maximum(one, 1e-4)
             share = (1 - much) * share + much * speed / speed.sum(axis=2, keepdims=True)
         bad = (f * share).sum(axis=2)
-        # the next attempt goes to the next instance, or again to the one that nobody waits for
-        twice = bad * bad if n == 1 or idle else (f * share * (f.sum(axis=2, keepdims=True) - f) / (n - 1)).sum(axis=2)
+        # the next attempt goes to the one that nobody waits for, that is again to one that fails at once; or to the one whose
+        # turn it is, and that can be the same if others had theirs in the meantime
+        if n == 1 or idle:
+            twice = bad * bad
+        else:
+            w = np.exp(2j * np.pi * np.arange(n) / n)
+            again = np.real(w * np.exp(rate[:, :, None] * PAUSE * (w - 1))).mean(axis=2, keepdims=True)
+            twice = (f * share * (again * f + (1 - again) * (f.sum(axis=2, keepdims=True) - f) / (n - 1))).sum(axis=2)
         tries = 1 + (q.retries > 0) * bad + (q.retries > 1) * twice
         gone = bad if q.retries == 0 else twice if q.retries == 1 else twice * bad
         return tries, share, (one * share).sum(axis=2), (two * share).sum(axis=2), bad, gone
@@ -2070,7 +2138,7 @@ def decide(m: Measured, explain: bool = False) -> tuple[Change, ...]:
         if explain:
             print(f"   stands {q:.2f}   " + (" + ".join(map(str, x)) or "no change"))
         last = max((y.since for y in x), default=late)
-        if late - last > 240 and all(y.what != "leak" for y in x):  # why was there no alarm right after it?
+        if late - last > 150 and all(y.what != "leak" for y in x):  # why was there no alarm right after it?
             then = float(np.nanmedian(m.common[int(last // CELL) + 6 : int(last // CELL) + 14])) / usual
             stand[x] = max(q, 1.2) if q < 0.85 * then else q
 
