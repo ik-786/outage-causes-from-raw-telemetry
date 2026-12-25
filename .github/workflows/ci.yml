@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
+
+  simulation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install numpy==2.2.6
+      - name: The simulation agrees with queueing theory
+        run: python dev/check_theory.py
+      - name: Simulating every outage again gives the stored telemetry
+        run: python dev/write_cases.py --check
+
+  causes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install numpy==2.2.6
+      - name: The causes are enough, and without any one of them there is no alarm
+        run: python dev/check_causes.py
+
+  wrong-programs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install numpy==2.2.6 scipy==1.15.3 pytest==8.3.4
+      - name: The reference is right everywhere, every wrong program is wrong somewhere
+        run: python scripts/run_local.py --matrix
+
+  new-outages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install numpy==2.2.6 scipy==1.15.3 pytest==8.3.4
+      - name: Outages that nobody has picked
+        run: python dev/random_outages.py random 1 8 && python scripts/run_local.py --score solution/find_causes.py random
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t task-env environment
+      - name: Oracle must score 1
+        run: |
+          out=$(docker run --rm -e VERIFIER_JOBS=4 -v "$PWD/tests:/tests" -v "$PWD/solution:/solution" task-env \
+            bash -c "bash /solution/solve.sh && bash /tests/test.sh; cat /logs/verifier/reward.txt")
+          echo "$out" | tail -n 30
+          test "$(echo "$out" | tail -n 1)" = "1"
+      - name: Null must score 0
+        run: |
+          out=$(docker run --rm -v "$PWD/tests:/tests" task-env \
+            bash -c "bash /tests/test.sh; cat /logs/verifier/reward.txt")
+          test "$(echo "$out" | tail -n 1)" = "0"

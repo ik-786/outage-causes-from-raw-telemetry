@@ -1,0 +1,28 @@
+name: More outages
+
+# Draws 80 outages that nobody has seen, proves every answer, and asks the reference. Start it by hand with a number that nobody has used.
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        description: Number of the first outage
+        default: "1000"
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install numpy==2.2.6 scipy==1.15.3 pytest==8.3.4
+      - name: Draw and prove
+        run: python dev/random_outages.py random $(( ${{ inputs.first }} + 8 * ${{ matrix.part }} )) 8
+      - name: Ask the reference
+        run: python scripts/run_local.py --score solution/find_causes.py random
