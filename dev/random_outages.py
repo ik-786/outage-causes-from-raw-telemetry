@@ -29,6 +29,7 @@ from domains import DOMAINS  # noqa: E402
 from outages import LOGGED, Outage  # noqa: E402
 
 Dial = Callable[[float], Change]  # a change as a function of its strength, 0 to 1
+TRIES = 80  # more of them are of no use: another system is drawn
 SHAPES = [[(0, 1.0)], [(0, 0.8), (60, 1.1)], [(0, 1.1), (60, 0.9)], [(0, 0.85), (35, 1.08), (60, 0.95)]]
 
 
@@ -163,8 +164,8 @@ def leak(r: random.Random, o: Outage, s: S.System, part: float) -> Change:
 
 
 def one(r: random.Random, o: Outage, s: S.System) -> list[Change]:
-    """A change that is enough."""
-    while True:
+    """A change that is enough. Nothing if none is found."""
+    for _ in range(TRIES):
         what = r.choice(KINDS)
         if what == "leak":
             c = leak(r, o, s, 1.1)
@@ -179,11 +180,13 @@ def one(r: random.Random, o: Outage, s: S.System) -> list[Change]:
             c.until = round(at + r.uniform(40, 300), 1)
         if c and share(o, LESS * level(o, at), c) >= 0.2:
             return [c]
+    return []
 
 
 def two(r: random.Random, o: Outage, s: S.System) -> list[Change]:
-    """Two changes, each about as strong as it can be without doing harm alone, that are too much together."""
-    while True:
+    """Two changes, each about as strong as it can be without doing harm alone, that are too much together. Nothing if none
+    are found."""
+    for _ in range(TRIES):
         n = r.choice([n for n in s.services if n != "gateway"])
         below = {st.to for body in s.services[n].ops.values() for st in body if isinstance(st, (S.Call, S.Cached))}
         near = [n] if r.random() < 0.7 else [n, *sorted(below)]
@@ -213,15 +216,17 @@ def two(r: random.Random, o: Outage, s: S.System) -> list[Change]:
         if len(found) == 2 and share(o, LESS * load, *found) >= 0.2:
             r.shuffle(times)
             return sorted((replace(c, at=round(t, 1)) for c, t in zip(found, times)), key=lambda c: c.at)
+    return []
 
 
 def same_place(a: str, b: str) -> bool:
     return a == b or a.startswith(b + "-") or b.startswith(a + "-")
 
 
-def others(r: random.Random, o: Outage, s: S.System) -> list[Change]:
+def others(r: random.Random, o: Outage, s: S.System) -> list[Change] | None:
     """Changes that do no harm, not even all of them together with all but one of the causes. Many of them come within
-    seconds or minutes of the last cause, or shortly before the alarm if that takes long. o may have some already."""
+    seconds or minutes of the last cause, or shortly before the alarm if that takes long. o may have some already. None if
+    there are not enough of them."""
     out, total, first = list(o.others), r.randint(8, 12), alarm(o.run())[0]
     late = max([c.at for c in o.causes if c.what != "leak"], default=0.0)
     late = late if first - late < 600 else first - 60
@@ -229,7 +234,9 @@ def others(r: random.Random, o: Outage, s: S.System) -> list[Change]:
     # without a cause the traffic alone is too much: so with a little less of it
     top = MORE * max(level(o, t) for t in (late, first, first + 200)) if o.causes else 0.9 * level(o, first)
     limit = max(0.03, 0.005 + max(share(o, top, *part, *out) for part in enough))
-    while len(out) + len(o.causes) < total:
+    for _ in range(2 * TRIES):
+        if len(out) + len(o.causes) >= total:
+            return out
         what = r.choice(KINDS)
         if what == "leak":
             c = leak(r, o, s, r.uniform(0.25, 0.5))
@@ -253,10 +260,11 @@ def others(r: random.Random, o: Outage, s: S.System) -> list[Change]:
             continue
         if all(share(o, top, *part, *out, c) < limit for part in enough):
             out.append(c)
-    return out
+    return out if len(out) + len(o.causes) >= total else None
 
 
 def draw(number: int, causes: int | None = None) -> tuple[Outage, list[str]]:
+    """The outage with this number, and the lines of its proof."""
     r = random.Random(f"outage {number}")
     u = r.random()
     causes = (0 if u < 0.1 else 1 if u < 0.55 else 2) if causes is None else causes
@@ -272,7 +280,7 @@ def draw(number: int, causes: int | None = None) -> tuple[Outage, list[str]]:
                 continue
         else:
             o = replace(o, causes=one(r, o, s) if causes == 1 else two(r, o, s))
-            first = alarm(o.run())
+            first = alarm(o.run()) if o.causes else None
             if first is None:
                 continue
         for _ in range(4):
@@ -280,7 +288,10 @@ def draw(number: int, causes: int | None = None) -> tuple[Outage, list[str]]:
                 (round(r.uniform(100, first[0]), 1), r.choice(["release", "release", "config"]), r.choice(apps))
                 for _ in range(r.randint(1, 3))
             ]
-            ready, text = replace(o, others=others(r, o, s), log=log), []
+            harmless = others(r, o, s)
+            if harmless is None:
+                break
+            ready, text = replace(o, others=harmless, log=log), []
             releases = [c.where for c in ready.changes if LOGGED.get(c.what) == "release" and c.where not in databases] + [
                 e[2] for e in log if e[1] == "release"
             ]
