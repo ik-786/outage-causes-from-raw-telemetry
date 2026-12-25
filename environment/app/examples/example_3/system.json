@@ -1,0 +1,168 @@
+{
+ "hosts": {
+  "node-1": {"cores": 4, "zone": "a"},
+  "node-2": {"cores": 4, "zone": "b"},
+  "node-3": {"cores": 4, "zone": "c"},
+  "node-4": {"cores": 4, "zone": "a"},
+  "node-5": {"cores": 4, "zone": "b"},
+  "node-6": {"cores": 4, "zone": "c"},
+  "db-1": {"cores": 4, "zone": "c"},
+  "db-2": {"cores": 4, "zone": "a"},
+  "mem-3": {"cores": 2, "zone": "b"}
+ },
+ "services": {
+  "gateway": {
+   "instances": {"gateway-1": "node-2", "gateway-2": "node-3"},
+   "workers": 4000,
+   "balancing": "in turn",
+   "operations": {
+    "home": [{"call": "web.home", "timeout_s": 5, "retries": 0}],
+    "product": [{"call": "web.product", "timeout_s": 5, "retries": 0}],
+    "search": [{"call": "search.query", "timeout_s": 4, "retries": 0}],
+    "cart": [{"call": "cart.add", "timeout_s": 5, "retries": 0}],
+    "checkout": [{"call": "checkout.place", "timeout_s": 10, "retries": 0}],
+    "orders": [{"call": "orders.history", "timeout_s": 5, "retries": 0}]
+   }
+  },
+  "web": {
+   "instances": {"web-1": "node-1", "web-2": "node-2", "web-3": "node-3", "web-4": "node-4", "web-5": "node-5"},
+   "workers": 10,
+   "balancing": "fewest open",
+   "connections": {"redis": 3, "catalog-db": 3, "recommendations": 5, "catalog": 3, "pricing": 4},
+   "operations": {
+    "home": [
+     {"call": "catalog-db.select page", "unless_in_cache": "redis/pages", "timeout_s": 2.0, "retries": 0},
+     {"call": "recommendations.top", "timeout_s": 0.4, "retries": 0, "optional": true}
+    ],
+    "product": [
+     {"call": "catalog.product", "timeout_s": 2, "retries": 1, "parallel": 1},
+     {"call": "pricing.quote", "timeout_s": 1.5, "retries": 1, "parallel": 1},
+     {"call": "recommendations.similar", "timeout_s": 0.4, "retries": 0, "optional": true, "parallel": 1}
+    ]
+   }
+  },
+  "search": {
+   "instances": {"search-1": "node-1", "search-2": "node-4", "search-3": "node-6"},
+   "workers": 8,
+   "balancing": "fewest open",
+   "connections": {"catalog": 4},
+   "operations": {"query": [{"call": "catalog.list", "timeout_s": 2, "retries": 1}]}
+  },
+  "catalog": {
+   "instances": {"catalog-1": "node-2", "catalog-2": "node-5", "catalog-3": "node-6"},
+   "workers": 8,
+   "balancing": "fewest open",
+   "connections": {"redis": 3, "catalog-db": 4},
+   "garbage_collection": {"heap_mb": 1200, "allocated_mb_per_request": 6, "pause_ms": 15, "pause_ms_per_live_gb": 120, "threads": 2},
+   "operations": {
+    "product": [{"call": "catalog-db.select product", "unless_in_cache": "redis/products", "timeout_s": 1.5, "retries": 1}],
+    "list": [{"call": "catalog-db.select product", "unless_in_cache": "redis/products", "timeout_s": 1.5, "retries": 1}]
+   }
+  },
+  "pricing": {
+   "instances": {"pricing-1": "node-1", "pricing-2": "node-4", "pricing-3": "node-6"},
+   "workers": 8,
+   "balancing": "in turn",
+   "operations": {"quote": []}
+  },
+  "recommendations": {
+   "instances": {"recommendations-1": "node-2", "recommendations-2": "node-3", "recommendations-3": "node-4"},
+   "workers": 8,
+   "balancing": "fewest open",
+   "operations": {"top": [], "similar": []}
+  },
+  "cart": {
+   "instances": {"cart-1": "node-3", "cart-2": "node-6"},
+   "workers": 6,
+   "balancing": "in turn",
+   "connections": {"pricing": 3, "inventory": 3, "orders-db": 3},
+   "operations": {
+    "add": [
+     {"call": "pricing.quote", "timeout_s": 1.5, "retries": 1},
+     {"call": "inventory.check", "timeout_s": 1.5, "retries": 1},
+     {"call": "orders-db.upsert cart", "timeout_s": 2, "retries": 0}
+    ],
+    "read": [{"call": "orders-db.select cart", "timeout_s": 2, "retries": 0}]
+   }
+  },
+  "checkout": {
+   "instances": {"checkout-1": "node-3", "checkout-2": "node-4", "checkout-3": "node-2", "checkout-4": "node-6"},
+   "workers": 10,
+   "balancing": "in turn",
+   "connections": {"cart": 3, "pricing": 3, "inventory": 3, "payments": 6, "orders": 3},
+   "operations": {
+    "place": [
+     {"call": "cart.read", "timeout_s": 2, "retries": 1},
+     {"call": "pricing.quote", "timeout_s": 1.5, "retries": 1},
+     {"call": "inventory.reserve", "timeout_s": 2, "retries": 0},
+     {"call": "payments.charge", "timeout_s": 6, "retries": 0},
+     {"call": "orders.create", "timeout_s": 3, "retries": 0}
+    ]
+   }
+  },
+  "inventory": {
+   "instances": {"inventory-1": "node-1", "inventory-2": "node-5"},
+   "workers": 5,
+   "balancing": "fewest open",
+   "connections": {"orders-db": 3},
+   "operations": {
+    "check": [{"call": "orders-db.select stock", "timeout_s": 1.5, "retries": 1}],
+    "reserve": [{"begin": "orders-db"}, {"call": "orders-db.update stock", "timeout_s": 2, "retries": 0}, {"commit": "orders-db"}]
+   }
+  },
+  "payments": {
+   "instances": {"payments-1": "node-3", "payments-2": "node-2"},
+   "workers": 12,
+   "balancing": "in turn",
+   "connections": {"card-processor": 10, "orders-db": 3},
+   "operations": {
+    "charge": [{"call": "card-processor.authorize", "timeout_s": 5, "retries": 0}, {"call": "orders-db.insert payment", "timeout_s": 2, "retries": 0}]
+   }
+  },
+  "orders": {
+   "instances": {"orders-1": "node-3", "orders-2": "node-6"},
+   "workers": 8,
+   "balancing": "in turn",
+   "connections": {"orders-db": 5},
+   "garbage_collection": {"heap_mb": 1200, "allocated_mb_per_request": 6, "pause_ms": 15, "pause_ms_per_live_gb": 120, "threads": 2},
+   "operations": {
+    "create": [
+     {"begin": "orders-db"},
+     {"call": "orders-db.insert order", "timeout_s": 2, "retries": 0},
+     {"call": "orders-db.insert item", "timeout_s": 2, "retries": 0},
+     {"commit": "orders-db"}
+    ],
+    "history": [{"call": "orders-db.select orders", "timeout_s": 2, "retries": 1}, {"call": "orders-db.select items", "timeout_s": 2, "retries": 1}]
+   }
+  }
+ },
+ "databases": {
+  "catalog-db": {"host": "db-1", "disk_channels": 2, "statements": {"select product": {}, "select page": {}}, "hot_rows": {}},
+  "orders-db": {
+   "host": "db-2",
+   "disk_channels": 4,
+   "statements": {
+    "select stock": {},
+    "update stock": {"locks_row_of": "stock", "hot_share": 0.04},
+    "insert payment": {},
+    "insert order": {},
+    "insert item": {},
+    "select orders": {},
+    "select items": {},
+    "select cart": {},
+    "upsert cart": {"locks_row_of": "carts"}
+   },
+   "hot_rows": {"stock": 12}
+  }
+ },
+ "caches": {"redis": {"host": "mem-3", "capacity": 9000, "ttl_s": {"products": 900.0, "pages": 120.0}}},
+ "partners": {"card-processor": {"operations": ["authorize"]}},
+ "endpoints": {
+  "GET /": {"operation": "gateway.home", "objective_ms": 200},
+  "GET /product": {"operation": "gateway.product", "objective_ms": 150},
+  "GET /search": {"operation": "gateway.search", "objective_ms": 300},
+  "POST /cart": {"operation": "gateway.cart", "objective_ms": 200},
+  "POST /checkout": {"operation": "gateway.checkout", "objective_ms": 1500},
+  "GET /orders": {"operation": "gateway.orders", "objective_ms": 300}
+ }
+}
