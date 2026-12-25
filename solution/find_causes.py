@@ -496,13 +496,33 @@ class Measured:
                     [ch.since for ch in self.changes if ch.what == "more_calls" and ch.where == s] + [self.at(self.alarm_cell)]
                 )
                 early[:, max(4, int(first // CELL)) :] = False
-                per = costs(n[:, early], calls[early]) if early.any() else np.ones(len(mine))
-                for op, x in zip(mine, per):
-                    fills = sum(
-                        self.made.get((f"{s}.{op}", t), 0.0) for cache, _, t in self.cached.get((s, op), []) if cache == name
-                    )
-                    x = max(x - fills, fills, 0.5)
+                fills = [
+                    sum(self.made.get((f"{s}.{op}", t), 0.0) for cache, _, t in self.cached.get((s, op), []) if cache == name)
+                    for op in mine
+                ]
+                seen = np.array([self._keys_seen(s, op, name, first) for op in mine])
+                seen[:, 0] += fills * (seen[:, 0] > 0)
+                per = costs(n[:, early], calls[early], *seen.T) if early.any() else np.ones(len(mine))
+                for op, x, written in zip(mine, per, fills):
+                    x = max(x - written, written, 0.5)
                     self.gets[s, op, name] = round(x) if abs(round(x) - x) < 0.12 * x + 0.05 else x
+
+    def _keys_seen(self, s: str, op: str, name: str, until: float) -> tuple[float, float]:
+        """Calls after a miss are in the traces. So once the cache knows less, they show how many keys the operation asks for.
+        Returns the number and its relative error."""
+        c, wanted = self.case, {t for cache, _, t in self.cached.get((s, op), []) if cache == name}
+        gets, hits = c.targets[name].count("gets"), c.targets[name].count("hits")
+        for x in (x for x in self.changes if (x.what, x.where) == ("colder_cache", name)):
+            end = min(x.until, until)
+            cells = (c.edges[:-1] > x.since + CELL) & (c.edges[1:] < end) & np.isfinite(gets) & np.isfinite(hits)
+            missed = 1 - hits[cells].sum() / max(gets[cells].sum(), 1)
+            spans = [
+                k for k in c.by_operation.get(f"{s}.{op}", []) if c.status[k] == "ok" and x.since + CELL < c.start[k] < end
+            ]
+            if missed > 0.3 and len(spans) > 20:
+                asked = np.mean([sum(c.operation[q] in wanted for q in c.children[k]) for k in spans]) / missed
+                return float(asked), 0.1 / missed
+        return 0.0, np.nan
 
     def cached_calls(self):
         """Calls that ask a cache first are in the traces only after a miss. More of them because the cache knows less are
@@ -700,12 +720,15 @@ class Measured:
                 still = (n < 0.25 * usual) & (np.nan_to_num(waiting, nan=1) > 0)
                 for at in np.flatnonzero(still):
                     if at > 2 and not still[at - 1] and (at + 1 >= c.n or still[at + 1] or waiting[at] > 8):
-                        over = np.flatnonzero(~still[at:])
+                        over, since = np.flatnonzero(~still[at:]), self.at(max(at - 1, 0)) + 8
+                        self.changes = [  # one migration does not do both, and who waits does not need more CPU time
+                            x for x in self.changes if (x.what, x.where) != ("slower_code", d) or abs(x.since - since) > 40
+                        ]
                         self.changes.append(
                             Change(
                                 "blocked_table",
                                 d,
-                                self.at(max(at - 1, 0)) + 8,
+                                since,
                                 0,
                                 1,
                                 self.at(at + over[0]) if len(over) else np.inf,
@@ -997,9 +1020,12 @@ class Processors:
         r, wait = reads[calm], float(np.nansum(inside[calm]) / max(np.nansum(reads[calm]), 1))
         x = np.array([self.m.requests[d, op][0][calm] for op in ops])
         ok = np.isfinite(r) & np.isfinite(x).all(axis=0)
-        takes = np.array(
-            [np.nansum(self.m.ms[d, op][0][calm]) / max(np.nansum(self.m.requests[d, op][0][calm]), 1) for op in ops]
-        )
+        takes = np.zeros(len(ops))
+        for j, op in enumerate(ops):
+            ms, times = self.m.ms[d, op][0][: self.m.alarm_cell], self.m.requests[d, op][0][: self.m.alarm_cell]
+            if np.nansum(times[:end]) > 20:  # else nobody needed it until something changed
+                ms, times = ms[:end], times[:end]
+            takes[j] = np.nansum(ms) / max(np.nansum(times), 1)
         k, stretch = len(ops), float(np.nanmean(self._sharing()[c.host_of[d]][:end]))
         cpu, disk = y.sum() / max(n.sum(), 1), r[ok].sum() / max(x[:, ok].sum(), 1)
         w1, w2 = (
@@ -1722,9 +1748,9 @@ class Model:
                 p.pool[k, self.sockets[x.where, x.more["to"]]] = x.after
         elif x.what == "colder_cache":
             for q in (q for calls in self.calls for q in calls if q.cache == x.where):
-                p.made[k, q.number : q.number + 2] = min(
-                    p.made[k, q.number - 1], p.made[k, q.number] * x.after / max(x.before, 1e-3)
-                )
+                asked, missed = p.made[k, q.number - 1], p.made[k, q.number]
+                more = missed * x.after / x.before if x.before > 0.02 else missed + (asked - missed) * x.after
+                p.made[k, q.number : q.number + 2] = min(asked, more)
         elif x.what == "slower_disk":
             p.read[k, list(self.measured.read_ms).index(x.where)] = x.after / 1000
         elif x.what == "blocked_table":
@@ -1962,7 +1988,7 @@ class Model:
 
 ENOUGH = 0.10  # share of bad requests that sets off the alarm
 TRAFFIC = (0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.2, 1.35)  # over what there was at the alarm
-CLOSE = 1.05  # what stands no more than this is taken for enough: the parameters are not exact
+CLOSE = 1.1  # pairs that stand more than this are not looked at any further
 
 
 def measure(case: Case) -> Measured:
@@ -2030,7 +2056,7 @@ def limits(m: Measured, sets: list[tuple[Change, ...]]) -> list[float]:
 
 
 def decide(m: Measured, explain: bool = False) -> tuple[Change, ...]:
-    """The smallest set of changes that is enough: with it alone the system does not stand the traffic there was."""
+    """The traffic there was has to lie between what the system stands with the causes and what it stands with a part of them."""
     late = m.case.alarm["time"]
     usual = float(np.nanmedian(m.common[max(0, m.alarm_cell - 4) : m.alarm_cell]))
     found = sorted((x for x in m.changes if x.since <= late < x.until + 240), key=lambda x: x.since)
@@ -2039,23 +2065,21 @@ def decide(m: Measured, explain: bool = False) -> tuple[Change, ...]:
     first = shares(m, [(f, x) for x in small for f in TRAFFIC] + [(CLOSE, x) for x in large])
     limit = [stands(x) for x in first[: len(small) * len(TRAFFIC)].reshape(len(small), len(TRAFFIC))]
     matter = [x for x, bad in zip(large, first[len(small) * len(TRAFFIC) :]) if bad >= ENOUGH] or large
-    best = [(9.0, ()), (9.0, ()), (9.0, ())]  # of no change, one and two
-    for sets in (small, matter):
-        for q, x in zip(limit if sets is small else limits(m, sets), sets):
-            if explain:
-                print(f"   stands {q:.2f}   " + (" + ".join(map(str, x)) or "no change"))
-            last = max((y.since for y in x), default=late)
-            if late - last > 240 and all(y.what != "leak" for y in x):  # why was there no alarm right after it?
-                then = float(np.nanmedian(m.common[int(last // CELL) + 6 : int(last // CELL) + 14])) / usual
-                q = max(q, 1.2) if q < 0.85 * then else q
-            best[len(x)] = min(best[len(x)], (q, x), key=lambda y: y[0])
-        for q, x in best[:2]:
-            if q <= CLOSE:
-                return x
-    for (q, x), (less, _) in zip(best, best[1:]):  # a further change has to make a difference
-        if q <= CLOSE + 0.07 and q - less < 0.1:
-            return x
-    return min(best, key=lambda y: y[0] + 0.05 * len(y[1]))[1]
+    stand = dict(zip(small + matter, limit + limits(m, matter)))
+    for x, q in stand.items():
+        if explain:
+            print(f"   stands {q:.2f}   " + (" + ".join(map(str, x)) or "no change"))
+        last = max((y.since for y in x), default=late)
+        if late - last > 240 and all(y.what != "leak" for y in x):  # why was there no alarm right after it?
+            then = float(np.nanmedian(m.common[int(last // CELL) + 6 : int(last // CELL) + 14])) / usual
+            stand[x] = max(q, 1.2) if q < 0.85 * then else q
+
+    def between(x):
+        less = min((stand[y] for y in stand if set(y) < set(x)), default=9.0)
+        # with every cause it is at least a tenth less than there was, without one a tenth more: a change that hardly matters is none
+        return min(1 - stand[x], less - 1) if less - stand[x] > 0.15 else -9.0, -stand[x]
+
+    return max(stand, key=between)
 
 
 def find_causes(folder: Path, explain: bool = False) -> dict:
