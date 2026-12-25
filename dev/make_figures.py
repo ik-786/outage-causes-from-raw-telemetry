@@ -334,15 +334,14 @@ def margins():
             case = F.Case(Path(tmp))
         m, truth = F.measure(case), answer(file)["causes"]
         found = [x for x in m.changes if x.since <= case.alarm["time"] < x.until + 240]
-        sets = [()] + [(x,) for x in found] + [p for p in combinations(found, 2) if p[0].until > p[1].since + F.CELL]
-        limit = F.limits(m, sets)
-        true = lambda x: any(
-            (x.what, x.where) == (t["what"], t["where"]) and abs(F.moment(case, x) - t["since"]) <= 60 for t in truth
-        )  # noqa: E731
-        size = len(truth)
-        ours = min(q for q, x in zip(limit, sets) if len(x) == size and all(true(y) for y in x))
-        rest = [q for q, x in zip(limit, sets) if len(x) <= max(size, 1) and sum(true(y) for y in x) < size] if size else []
-        ax.plot([min(q, 1.4) for q in rest], [row] * len(rest), "o", ms=4, color=LINE, zorder=2)
+        causes = [
+            next(x for x in found if (x.what, x.where) == (t["what"], t["where"]) and abs(F.moment(case, x) - t["since"]) <= 60)
+            for t in truth
+        ]
+        causes.sort(key=lambda x: x.since)
+        parts = [x for size in range(len(causes)) for x in combinations(causes, size)]
+        ours, *rest = F.limits(m, [tuple(causes), *parts])
+        ax.plot([min(q, 1.4) for q in rest], [row] * len(rest), "o", ms=6, color=LINE, zorder=2)
         ax.plot(max(ours, 0.75), row, "o", ms=8, color=BLUE, zorder=3)
     ax.axvline(1, color=SOFT, lw=0.8, ls=(0, (4, 3)))
     ax.set(ylim=(len(HIDDEN) - 0.4, -0.6), xlabel="traffic that the system stands, over the traffic at the alarm")
