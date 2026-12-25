@@ -1,0 +1,9 @@
+time,type,component,version
+135,migration,seats-db,
+204,release,seating,1.26.7
+431,release,mailer,1.28.0
+933,release,artists-2,4.39.4
+1608,release,entry,5.37.1
+2166,release,artists,7.30.8
+2194,release,price-list,7.3.6
+2213,release,seating,4.37.6

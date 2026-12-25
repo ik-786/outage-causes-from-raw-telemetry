@@ -1,0 +1,126 @@
+{
+ "hosts": {
+  "node-1": {"cores": 4, "zone": "a"},
+  "node-2": {"cores": 4, "zone": "b"},
+  "node-3": {"cores": 4, "zone": "c"},
+  "node-4": {"cores": 4, "zone": "a"},
+  "node-5": {"cores": 4, "zone": "b"},
+  "node-6": {"cores": 4, "zone": "c"},
+  "db-1": {"cores": 2, "zone": "a"},
+  "db-2": {"cores": 4, "zone": "b"},
+  "mem-3": {"cores": 2, "zone": "a"}
+ },
+ "services": {
+  "gateway": {
+   "instances": {"gateway-1": "node-1", "gateway-2": "node-5"},
+   "workers": 4000,
+   "balancing": "in turn",
+   "operations": {
+    "event": [{"call": "site.event", "timeout_s": 4, "retries": 0}],
+    "seats": [{"call": "seating.map", "timeout_s": 4, "retries": 0}],
+    "hold": [{"call": "seating.hold", "timeout_s": 6, "retries": 0}],
+    "buy": [{"call": "sales.buy", "timeout_s": 10, "retries": 0}],
+    "scan": [{"call": "entry.scan", "timeout_s": 2, "retries": 0}]
+   }
+  },
+  "site": {
+   "instances": {"site-1": "node-2", "site-2": "node-4", "site-3": "node-5", "site-4": "node-6"},
+   "workers": 12,
+   "balancing": "in turn",
+   "connections": {"events": 3, "artists": 3, "price-list": 6},
+   "operations": {
+    "event": [
+     {"call": "events.read", "timeout_s": 1.5, "retries": 1},
+     {"call": "artists.read", "timeout_s": 0.8, "retries": 0, "optional": true},
+     {"call": "price-list.offer", "timeout_s": 1.5, "retries": 1}
+    ]
+   }
+  },
+  "events": {
+   "instances": {"events-1": "node-1", "events-2": "node-2", "events-3": "node-5", "events-4": "node-6"},
+   "workers": 4,
+   "balancing": "in turn",
+   "connections": {"event-cache": 3, "events-db": 3},
+   "operations": {"read": [{"call": "events-db.select event", "unless_in_cache": "event-cache/events", "timeout_s": 1.5, "retries": 1}]}
+  },
+  "artists": {
+   "instances": {"artists-1": "node-2", "artists-2": "node-4", "artists-3": "node-6"},
+   "workers": 5,
+   "balancing": "fewest open",
+   "connections": {"event-cache": 3, "events-db": 3},
+   "operations": {"read": [{"call": "events-db.select artist", "unless_in_cache": "event-cache/artists", "timeout_s": 1, "retries": 0}]}
+  },
+  "price-list": {
+   "instances": {"price-list-1": "node-2", "price-list-2": "node-3", "price-list-3": "node-5"},
+   "workers": 10,
+   "balancing": "fewest open",
+   "connections": {"events-db": 4},
+   "garbage_collection": {"heap_mb": 1200, "allocated_mb_per_request": 6, "pause_ms": 15, "pause_ms_per_live_gb": 120, "threads": 2},
+   "operations": {"offer": [{"call": "events-db.select prices", "timeout_s": 1.5, "retries": 1}]}
+  },
+  "seating": {
+   "instances": {"seating-1": "node-2", "seating-2": "node-3", "seating-3": "node-4", "seating-4": "node-6"},
+   "workers": 12,
+   "balancing": "in turn",
+   "connections": {"seats-db": 5, "price-list": 4},
+   "garbage_collection": {"heap_mb": 1200, "allocated_mb_per_request": 6, "pause_ms": 15, "pause_ms_per_live_gb": 120, "threads": 2},
+   "operations": {
+    "map": [{"call": "seats-db.select section", "timeout_s": 2, "retries": 1}, {"call": "price-list.offer", "timeout_s": 1.5, "retries": 1}],
+    "hold": [
+     {"begin": "seats-db"},
+     {"call": "seats-db.lock seat", "timeout_s": 2.5, "retries": 0},
+     {"call": "seats-db.insert hold", "timeout_s": 2, "retries": 0},
+     {"commit": "seats-db"}
+    ]
+   }
+  },
+  "sales": {
+   "instances": {"sales-1": "node-1", "sales-2": "node-3", "sales-3": "node-4", "sales-4": "node-5"},
+   "workers": 12,
+   "balancing": "in turn",
+   "connections": {"seating": 3, "fraud-check": 3, "card-acquirer": 8, "seats-db": 3, "mailer": 4},
+   "operations": {
+    "buy": [
+     {"call": "seating.hold", "timeout_s": 4, "retries": 0},
+     {"call": "fraud-check.score", "timeout_s": 2, "retries": 0, "optional": true},
+     {"call": "card-acquirer.capture", "timeout_s": 6, "retries": 0},
+     {"call": "seats-db.insert ticket", "timeout_s": 2, "retries": 0},
+     {"call": "mailer.queue", "timeout_s": 1, "retries": 0, "optional": true}
+    ]
+   }
+  },
+  "fraud-check": {"instances": {"fraud-check-1": "node-2", "fraud-check-2": "node-4"}, "workers": 5, "balancing": "in turn", "operations": {"score": []}},
+  "mailer": {
+   "instances": {"mailer-1": "node-4"},
+   "workers": 10,
+   "balancing": "in turn",
+   "connections": {"mail-relay": 10},
+   "operations": {"queue": [{"call": "mail-relay.send", "timeout_s": 2, "retries": 0, "optional": true}]}
+  },
+  "entry": {
+   "instances": {"entry-1": "node-5", "entry-2": "node-6"},
+   "workers": 8,
+   "balancing": "in turn",
+   "connections": {"seats-db": 4},
+   "operations": {"scan": [{"call": "seats-db.select ticket", "timeout_s": 1, "retries": 1}]}
+  }
+ },
+ "databases": {
+  "events-db": {"host": "db-1", "disk_channels": 2, "statements": {"select event": {}, "select artist": {}, "select prices": {}}, "hot_rows": {}},
+  "seats-db": {
+   "host": "db-2",
+   "disk_channels": 4,
+   "statements": {"select section": {}, "lock seat": {"locks_row_of": "seats", "hot_share": 0.08}, "insert hold": {}, "insert ticket": {}, "select ticket": {}},
+   "hot_rows": {"seats": 9}
+  }
+ },
+ "caches": {"event-cache": {"host": "mem-3", "capacity": 5000, "ttl_s": {"events": 600.0, "artists": 1800.0}}},
+ "partners": {"card-acquirer": {"operations": ["capture"]}, "mail-relay": {"operations": ["send"]}},
+ "endpoints": {
+  "GET /event": {"operation": "gateway.event", "objective_ms": 250},
+  "GET /seats": {"operation": "gateway.seats", "objective_ms": 300},
+  "POST /hold": {"operation": "gateway.hold", "objective_ms": 100},
+  "POST /buy": {"operation": "gateway.buy", "objective_ms": 2000},
+  "POST /scan": {"operation": "gateway.scan", "objective_ms": 100}
+ }
+}
