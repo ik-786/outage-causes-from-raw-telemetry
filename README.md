@@ -62,7 +62,7 @@ The usual rules of thumb do not get far, even if it is enough to name one guilty
 | the component that got slower than all others | 9 |
 | the first component that got slower | 10 |
 | the busiest host | 1 |
-| down the traces of the bad requests to the slowest call | 13 |
+| down the traces of the bad requests to the slowest call | 14 |
 
 ## The answers are experiments
 
@@ -140,13 +140,16 @@ the order of events, and not how bad anything looks.
    from a busy neighbour, and both from a service that only waits.
 4. **What would have happened?** A model of the whole system, layer by layer, with a queue for every pool of workers,
    connections, cores, disks and rows, is set up with the parameters from the beginning of the hour. For no change, for
-   every single one and, if none is enough, for every pair it calculates how much traffic the system would stand.
-5. The causes are the smallest set with which it does not stand the traffic there was.
+   every single one and for every pair that could matter it calculates how much traffic the system would stand.
+5. The causes are the changes with which it does not stand the traffic there was, while with a part of them it does.
 
-![How much traffic the systems stand with the causes, and with other changes](docs/margins.png)
+![How much traffic the systems stand with the causes, and with a part of them](docs/margins.png)
 
-One row per outage. Blue: the traffic that the system stands with the causes, by the model. Grey: with other changes, as
-many or fewer.
+One row per outage. Blue: the traffic that the system stands with the causes, by the model. Grey: with a part of them only.
+
+How far does this reach beyond the 36? After the last change of the program, `dev/random_outages.py` drew 72 new outages on
+GitHub's machines and proved them. The program gets 69 of them right. Once it takes added calls for slower code, and twice it
+misses that a release which added calls did harm only when much more traffic came.
 
 ## Validation
 
@@ -156,29 +159,29 @@ The reference scores 1, an empty submission 0. 24 wrong programs, each of them t
 | Program | What it misses | wrong on |
 |---|---|---|
 | `last_change` | Blames whatever changed last before the alarm. | 33 of 36 |
-| `biggest_change` | Blames the parameter that changed by the largest factor. | 31 of 36 |
+| `biggest_change` | Blames the parameter that changed by the largest factor. | 30 of 36 |
 | `one_cause` | Never thinks of two changes that are harmless alone and too much together. | 16 of 36 |
+| `all_that_harms` | Blames the changes that do most harm together, also if one of them would have been enough. | 9 of 36 |
 | `somebody_did_it` | Always finds somebody to blame, also when there was simply too much traffic. | 5 of 36 |
 | `traffic_as_always` | Asks what the change does at the usual traffic, not at the traffic there was. | 1 of 36 |
 | `limit_reached` | Reports when a lowered limit was first reached, not when it was lowered. | 8 of 36 |
 | `inventory_is_right` | Looks for the instances where last week's inventory has them. | 4 of 36 |
 | `log_is_complete` | Knows only the releases that somebody wrote down. | 4 of 36 |
-| `traces_are_complete` | Believes that a service that writes no spans calls nobody. | 5 of 36 |
+| `traces_are_complete` | Believes that a service that writes no spans calls nobody. | 6 of 36 |
 | `nobody_else` | Takes all CPU time of a host for that of the services on it. | 2 of 36 |
-| `waiting_is_work` | Believes that a request is busy when it only waits for a connection. | 2 of 36 |
+| `waiting_is_work` | Believes that a request is busy when it only waits for a connection. | 10 of 36 |
 | `busy_disk_is_slow_disk` | Takes the time of a read including the queue of the disk for the speed of the disk. | 9 of 36 |
-| `names_the_service` | Names the service, also if only one of its instances got the release. | 2 of 36 |
+| `names_the_service` | Names the service, also if only one of its instances got the release. | 1 of 36 |
 | `errors_of_others` | Takes a failed request for an error of the service, also if a call that it made had failed. | 2 of 36 |
 | `misses_are_more_calls` | Takes the queries that a colder cache lets through for calls that a release has added. | 1 of 36 |
 | `loss_is_delay` | Takes lost packets for a longer way: the mean is the same, but not the requests that wait 200 ms. | 1 of 36 |
 | `queue_is_network` | Takes the time that a request waits for a free worker for a slower network, because nobody has measured it. | 1 of 36 |
 | `workers_never_run_out` | Forgets that a request keeps its worker while it waits for others. | 2 of 36 |
-| `connections_never_run_out` | Forgets that calls wait for a connection. | 2 of 36 |
+| `connections_never_run_out` | Forgets that calls wait for a connection. | 3 of 36 |
 | `cores_not_shared` | Forgets that whoever is busy on a host makes all others on it slower. | 7 of 36 |
 | `balancing_ignored` | Assumes that every instance gets its turn, also where the free ones are preferred. | 2 of 36 |
-| `no_second_attempt` | Takes every failed attempt for a failed call, although it is tried again. | 2 of 36 |
-| `every_call_matters` | Lets a request fail with a call that is optional. | 6 of 36 |
-| `disk_never_busy` | Forgets that reads wait for the disk. | 2 of 36 |
+| `every_call_matters` | Lets a request fail with a call that is optional. | 4 of 36 |
+| `disk_never_busy` | Forgets that reads wait for the disk. | 3 of 36 |
 
 ## Layout
 
